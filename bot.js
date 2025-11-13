@@ -9,7 +9,7 @@ class PingPongBot {
     this.contract = null;
     this.state = this.loadState();
     this.isProcessing = false;
-    this.pendingTransactions = new Map();
+    this.pendingTransactions = this.loadPendingTransactions();
   }
 
   loadState() {
@@ -31,10 +31,32 @@ class PingPongBot {
       startBlock: START_BLOCK || 0,
       lastProcessedBlock: START_BLOCK || 0,
       processedPings: {},
+      pendingTransactions: {},
       botAddress: null
     };
     this.saveState(initialState);
     return initialState;
+  }
+
+  loadPendingTransactions() {
+    const map = new Map();
+    if (this.state.pendingTransactions) {
+      for (const [pingTxHash, txHash] of Object.entries(this.state.pendingTransactions)) {
+        map.set(pingTxHash, txHash);
+      }
+      if (map.size > 0) {
+        console.log(`Loaded ${map.size} pending transaction(s) from state`);
+      }
+    }
+    return map;
+  }
+
+  savePendingTransactions() {
+    if (!this.state.pendingTransactions) {
+      this.state.pendingTransactions = {};
+    }
+    this.state.pendingTransactions = Object.fromEntries(this.pendingTransactions);
+    this.saveState();
   }
 
   saveState(state = null) {
@@ -194,6 +216,7 @@ class PingPongBot {
         });
 
         this.pendingTransactions.set(pingTxHash, tx.hash);
+        this.savePendingTransactions();
         console.log(`Pong transaction submitted: ${tx.hash} for ping ${pingTxHash}`);
 
         const receipt = await tx.wait();
@@ -202,6 +225,7 @@ class PingPongBot {
         );
 
         this.pendingTransactions.delete(pingTxHash);
+        this.savePendingTransactions();
 
         return receipt;
       } catch (error) {
@@ -243,6 +267,46 @@ class PingPongBot {
           if (receipt.status === 1) {
             console.log(`Pending transaction ${txHash} confirmed`);
             this.pendingTransactions.delete(pingTxHash);
+            this.savePendingTransactions();
+            if (!this.state.processedPings[pingTxHash]) {
+              this.state.processedPings[pingTxHash] = true;
+              this.saveState();
+            }
+          } else {
+            console.log(`Pending transaction ${txHash} failed`);
+            this.pendingTransactions.delete(pingTxHash);
+            this.savePendingTransactions();
+          }
+        } else {
+          const tx = await this.provider.getTransaction(txHash);
+          if (!tx) {
+            console.log(`Pending transaction ${txHash} not found in mempool, removing`);
+            this.pendingTransactions.delete(pingTxHash);
+            this.savePendingTransactions();
+          }
+        }
+      } catch (error) {
+        if (error.code === 'NOT_FOUND' || error.message.includes('not found')) {
+          console.log(`Pending transaction ${txHash} not found, removing`);
+          this.pendingTransactions.delete(pingTxHash);
+          this.savePendingTransactions();
+        }
+      }
+    }
+  }
+
+  async checkPendingTransactionsOnStartup() {
+    if (this.pendingTransactions.size === 0) return;
+
+    console.log(`Checking ${this.pendingTransactions.size} pending transaction(s) from previous session...`);
+
+    for (const [pingTxHash, txHash] of this.pendingTransactions.entries()) {
+      try {
+        const receipt = await this.provider.getTransactionReceipt(txHash);
+        if (receipt) {
+          if (receipt.status === 1) {
+            console.log(`Pending transaction ${txHash} already confirmed`);
+            this.pendingTransactions.delete(pingTxHash);
             if (!this.state.processedPings[pingTxHash]) {
               this.state.processedPings[pingTxHash] = true;
               this.saveState();
@@ -251,16 +315,28 @@ class PingPongBot {
             console.log(`Pending transaction ${txHash} failed`);
             this.pendingTransactions.delete(pingTxHash);
           }
+        } else {
+          const tx = await this.provider.getTransaction(txHash);
+          if (!tx) {
+            console.log(`Pending transaction ${txHash} not found, will retry`);
+            this.pendingTransactions.delete(pingTxHash);
+          } else {
+            console.log(`Pending transaction ${txHash} still pending`);
+          }
         }
       } catch (error) {
-        console.error('Error in checkPendingTransactions:', error.message);
+        console.log(`Error checking pending transaction ${txHash}: ${error.message}`);
       }
     }
+
+    this.savePendingTransactions();
   }
 
   async start() {
     try {
       await this.initialize();
+
+      await this.checkPendingTransactionsOnStartup();
 
       await this.processHistoricalPings();
 
