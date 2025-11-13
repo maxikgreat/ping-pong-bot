@@ -76,7 +76,7 @@ class PingPongBot {
       console.log(`Connected to network: ${network.name} (chainId: ${network.chainId})`);
 
       this.wallet = new ethers.Wallet(PRIVATE_KEY, this.provider);
-      console.log(`Bot address: ${this.wallet.address}`);
+      console.log(`Bot wallet address: ${this.wallet.address}`);
 
       if (!this.state.botAddress) {
         this.state.botAddress = this.wallet.address;
